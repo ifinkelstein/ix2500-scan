@@ -4,7 +4,7 @@ Scan from a Ricoh ScanSnap iX2500 straight to a searchable PDF on macOS, without
 
     scan                    # double-sided color, saved to ~/Downloads
     scan -d ~/Documents tax-form
-    scan -1 -g letter       # single-sided, grayscale
+    scan --single --gray letter
 
 ## Install
 
@@ -19,7 +19,7 @@ This builds SANE 1.4.0 in `~/.local/opt/ix2500-scan` and puts `scan` in `~/.loca
 
 ## Use
 
-Quit ScanSnap Home, open the feeder flap, load paper and run `scan`. Run `scan -h` for the options.
+Quit ScanSnap Home, open the feeder flap, load paper and run `scan`. Run `scan --help` for all options and `scan --check` to see whether the scanner is connected.
 
 Blank pages are dropped unless you pass `-b`. A blank back with ink showing through from the front may be kept; use `-1` for single-sided originals.
 

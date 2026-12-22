@@ -3,6 +3,8 @@
 # Uses the private SANE build made by install.sh.
 set -euo pipefail
 
+VERSION=1.1.0
+
 SCANIMAGE="${IX2500_PREFIX:-$HOME/.local/opt/ix2500-scan}/bin/scanimage"
 dir="${SCAN_DIR:-$HOME/Downloads}"
 source="ADF Duplex"
@@ -11,63 +13,114 @@ dpi=300
 keep_blank=0
 ocr=1
 open_after=0
+force=0
+quiet=0
+check=0
 
 usage() {
   cat <<'EOF'
 Usage: scan [options] [name[.pdf]]
 
-  -d DIR   output folder (default: $SCAN_DIR or ~/Downloads)
-  -1       single-sided (default: duplex)
-  -g       grayscale (default: color)
-  -r DPI   resolution, 50-600 (default: 300)
-  -b       keep blank pages
-  -n       no OCR
-  -o       open the PDF when done
-  -h       help
+Scan from a ScanSnap iX2500 to a searchable PDF.
+
+  -d, --dir DIR      output folder (default: $SCAN_DIR or ~/Downloads)
+  -1, --single       single-sided (default: double-sided)
+  -g, --gray         grayscale (default: color)
+  -r, --dpi DPI      resolution, 50-600 (default: 300)
+  -b, --keep-blank   keep blank pages
+  -n, --no-ocr       skip the searchable text layer
+  -f, --force        replace the output file if it exists
+  -o, --open         open the PDF when done
+  -q, --quiet        print only the PDF path
+  -c, --check        show whether the scanner is ready, without scanning
+  -V, --version      show the version
+  -h, --help         show this help
+
+Examples:
+  scan                          scan to ~/Downloads/scan-<timestamp>.pdf
+  scan -d ~/Documents lease     scan to ~/Documents/lease.pdf
+  scan --single --gray letter   one side only, no color
+
+Exit status: 0 success, 1 failure or incomplete scan, 2 bad usage.
 EOF
 }
 
 die() { echo "scan: $*" >&2; exit 1; }
+bad_usage() { echo "scan: $*" >&2; echo "Try: scan --help" >&2; exit 2; }
+need_value() { [ "$1" -ge 2 ] || bad_usage "$2 needs a value"; }
 
-while getopts "d:1gr:bnoh" opt; do
-  case $opt in
-    d) dir=$OPTARG ;;
-    1) source="ADF Front" ;;
-    g) mode=Gray ;;
-    r) dpi=$OPTARG ;;
-    b) keep_blank=1 ;;
-    n) ocr=0 ;;
-    o) open_after=1 ;;
-    h) usage; exit 0 ;;
-    *) usage >&2; exit 2 ;;
+names=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --dir|--dpi) need_value $# "$1" ;;
+    --dir=*|--dpi=*) opt=${1%%=*}; value=${1#*=}; shift; set -- "$opt" "$value" "$@" ;;
+    -[dr]) need_value $# "$1" ;;
+    -[dr]?*) opt=${1:0:2}; value=${1:2}; shift; set -- "$opt" "$value" "$@" ;;
+    --*) ;;
+    -??*) opt=${1:0:2}; value=-${1:2}; shift; set -- "$opt" "$value" "$@" ;;
   esac
+  case $1 in
+    -d|--dir) dir=$2; shift ;;
+    -r|--dpi) dpi=$2; shift ;;
+    -1|--single) source="ADF Front" ;;
+    -g|--gray|--grey) mode=Gray ;;
+    -b|--keep-blank) keep_blank=1 ;;
+    -n|--no-ocr) ocr=0 ;;
+    -f|--force) force=1 ;;
+    -o|--open) open_after=1 ;;
+    -q|--quiet) quiet=1 ;;
+    -c|--check) check=1 ;;
+    -V|--version) echo "scan $VERSION"; exit 0 ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; while [ $# -gt 0 ]; do names+=("$1"); shift; done; break ;;
+    -*) bad_usage "unknown option: $1" ;;
+    *) names+=("$1") ;;
+  esac
+  shift
 done
-shift $((OPTIND - 1))
+[ ${#names[@]} -le 1 ] || bad_usage "only one output name is allowed; quote names that contain spaces"
+case $dpi in ''|*[!0-9]*|?????*) bad_usage "resolution must be a number from 50 to 600" ;; esac
+dpi=$((10#$dpi))
+[ "$dpi" -ge 50 ] && [ "$dpi" -le 600 ] || bad_usage "resolution must be from 50 to 600"
 
 [ -x "$SCANIMAGE" ] || die "$SCANIMAGE not found; run install.sh"
+if pgrep -q -f "ScanSnapHomeMain.app"; then
+  die "ScanSnap Home is running and holds the scanner; quit it (including the menu bar icon) first"
+fi
+
+find_scanner() {
+  dev=$("$SCANIMAGE" -f '%d%n' 2>/dev/null | grep -m1 iX2500) \
+    || die "scanner not found; open the feeder flap to turn it on"
+}
+
+if [ "$check" = 1 ]; then
+  find_scanner
+  sensors=$("$SCANIMAGE" -d "$dev" -A 2>/dev/null) || die "scanner found but not responding"
+  sensor() { grep -m1 -e "^ *--$1\[" <<<"$sensors" | sed 's/.*(yes|no)\] \[\([a-z]*\)\].*/\1/'; }
+  echo "scanner: connected"
+  echo "paper loaded: $(sensor page-loaded)"
+  echo "cover open: $(sensor cover-open)"
+  exit 0
+fi
+
 command -v magick >/dev/null || die "ImageMagick is missing; run: brew install imagemagick"
 [ "$ocr" = 0 ] || command -v ocrmypdf >/dev/null || die "ocrmypdf is missing; run: brew install ocrmypdf, or use -n"
 
-name=${1:-scan-$(date +%Y%m%d-%H%M%S)}
+name=${names[0]:-scan-$(date +%Y%m%d-%H%M%S)}
 name=${name%.pdf}.pdf
 case $name in
   /*) out=$name ;;
   *) out=$dir/$name ;;
 esac
-[ -e "$out" ] && die "$out already exists"
+[ -d "$out" ] && die "$out is a folder"
+[ "$force" = 0 ] && [ -e "$out" ] && die "$out already exists; use --force to replace it"
 mkdir -p "$(dirname "$out")"
-
-if pgrep -q -f "ScanSnapHomeMain.app"; then
-  die "ScanSnap Home is running and holds the scanner; quit it (including the menu bar icon) first"
-fi
+find_scanner
 
 tmp=$(mktemp -d)
 keep=0
 cleanup() { [ "$keep" = 1 ] || rm -rf "$tmp"; }
 trap cleanup EXIT
-
-dev=$("$SCANIMAGE" -f '%d%n' 2>/dev/null | grep -m1 iX2500) \
-  || die "scanner not found; open the feeder flap to turn it on"
 
 status=0
 "$SCANIMAGE" -d "$dev" --source "$source" --mode "$mode" --resolution "$dpi" \
@@ -115,13 +168,13 @@ else
   cp "$tmp/raw.pdf" "$tmp/final.pdf"
 fi
 
-if ! mv "$tmp/final.pdf" "$out"; then
+if ! mv -f "$tmp/final.pdf" "$out"; then
   keep=1
   die "could not write $out; scan kept in $tmp"
 fi
 
 note=
 [ "$dropped" = 0 ] || note=", $dropped blank dropped"
-echo "$out (${#pages[@]} pages$note)"
+if [ "$quiet" = 1 ]; then echo "$out"; else echo "$out (${#pages[@]} pages$note)"; fi
 if [ "$open_after" = 1 ]; then open "$out"; fi
 exit "$problem"

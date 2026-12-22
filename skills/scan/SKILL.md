@@ -18,15 +18,19 @@ Default: double-sided, color, 300 dpi, OCR on, blank pages dropped, saved to `~/
 
 ## Options
 
-- `-d DIR` output folder (or set `SCAN_DIR`)
-- `-1` single-sided; use it for originals printed on one side
-- `-g` grayscale
-- `-r DPI` resolution, 50-600
-- `-b` keep blank pages
-- `-n` no OCR
-- `-o` open the PDF when done
+- `-d`, `--dir DIR` output folder (or set `SCAN_DIR`)
+- `-1`, `--single` single-sided; use it for originals printed on one side
+- `-g`, `--gray` grayscale
+- `-r`, `--dpi DPI` resolution, 50-600
+- `-b`, `--keep-blank` keep blank pages
+- `-n`, `--no-ocr` no OCR
+- `-f`, `--force` replace an existing file; only when the user asks for that
+- `-o`, `--open` open the PDF when done
+- `-q`, `--quiet` print only the PDF path
+- `-c`, `--check` show whether the scanner is connected, without scanning
+- `-V`, `--version` and `-h`, `--help`
 
-It never overwrites an existing file. Pick a descriptive name when the user says what the document is.
+Exit status: 0 success, 1 failure or incomplete scan, 2 bad usage. Without `--force` it never overwrites an existing file. Pick a descriptive name when the user says what the document is.
 
 ## Troubleshooting
 
