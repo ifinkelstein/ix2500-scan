@@ -1,0 +1,127 @@
+#!/bin/bash
+# Scan from the ScanSnap iX2500 straight to a searchable PDF, without ScanSnap Home.
+# Uses the private SANE build made by install.sh.
+set -euo pipefail
+
+SCANIMAGE="${IX2500_PREFIX:-$HOME/.local/opt/ix2500-scan}/bin/scanimage"
+dir="${SCAN_DIR:-$HOME/Downloads}"
+source="ADF Duplex"
+mode=Color
+dpi=300
+keep_blank=0
+ocr=1
+open_after=0
+
+usage() {
+  cat <<'EOF'
+Usage: scan [options] [name[.pdf]]
+
+  -d DIR   output folder (default: $SCAN_DIR or ~/Downloads)
+  -1       single-sided (default: duplex)
+  -g       grayscale (default: color)
+  -r DPI   resolution, 50-600 (default: 300)
+  -b       keep blank pages
+  -n       no OCR
+  -o       open the PDF when done
+  -h       help
+EOF
+}
+
+die() { echo "scan: $*" >&2; exit 1; }
+
+while getopts "d:1gr:bnoh" opt; do
+  case $opt in
+    d) dir=$OPTARG ;;
+    1) source="ADF Front" ;;
+    g) mode=Gray ;;
+    r) dpi=$OPTARG ;;
+    b) keep_blank=1 ;;
+    n) ocr=0 ;;
+    o) open_after=1 ;;
+    h) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+[ -x "$SCANIMAGE" ] || die "$SCANIMAGE not found; run install.sh"
+command -v magick >/dev/null || die "ImageMagick is missing; run: brew install imagemagick"
+[ "$ocr" = 0 ] || command -v ocrmypdf >/dev/null || die "ocrmypdf is missing; run: brew install ocrmypdf, or use -n"
+
+name=${1:-scan-$(date +%Y%m%d-%H%M%S)}
+name=${name%.pdf}.pdf
+case $name in
+  /*) out=$name ;;
+  *) out=$dir/$name ;;
+esac
+[ -e "$out" ] && die "$out already exists"
+mkdir -p "$(dirname "$out")"
+
+if pgrep -q -f "ScanSnapHomeMain.app"; then
+  die "ScanSnap Home is running and holds the scanner; quit it (including the menu bar icon) first"
+fi
+
+tmp=$(mktemp -d)
+keep=0
+cleanup() { [ "$keep" = 1 ] || rm -rf "$tmp"; }
+trap cleanup EXIT
+
+dev=$("$SCANIMAGE" -f '%d%n' 2>/dev/null | grep -m1 iX2500) \
+  || die "scanner not found; open the feeder flap to turn it on"
+
+status=0
+"$SCANIMAGE" -d "$dev" --source "$source" --mode "$mode" --resolution "$dpi" \
+  --format=tiff --batch="$tmp/page-%04d.tif" 2>"$tmp/log" || status=$?
+
+shopt -s nullglob
+pages=("$tmp"/page-*.tif)
+if [ ${#pages[@]} -eq 0 ]; then
+  cat "$tmp/log" >&2
+  die "no pages scanned"
+fi
+
+# Drop a page only if almost nothing on it, away from the edges, is dark.
+dropped=0
+if [ "$keep_blank" = 0 ]; then
+  kept=()
+  for page in "${pages[@]}"; do
+    blank=$(magick "$page" -shave 6%x6% -colorspace Gray -threshold 50% \
+      -format '%[fx:(1-mean)<0.00003?1:0]' info:)
+    if [ "$blank" = 1 ]; then dropped=$((dropped + 1)); else kept+=("$page"); fi
+  done
+  if [ ${#kept[@]} -gt 0 ]; then
+    pages=("${kept[@]}")
+  else
+    dropped=0
+    echo "scan: every page looks blank; keeping them all" >&2
+  fi
+fi
+
+problem=0
+if grep -Eiq "jammed|cover is open|error during device|double feed" "$tmp/log"; then
+  problem=1
+  echo "scan: WARNING: scan stopped early, PDF may be incomplete (scanimage status $status):" >&2
+  grep -Ei "jammed|cover is open|error during device|double feed" "$tmp/log" >&2
+fi
+
+magick "${pages[@]}" -units PixelsPerInch -density "$dpi" -compress jpeg -quality 88 "$tmp/raw.pdf"
+
+if [ "$ocr" = 1 ]; then
+  if ! ocrmypdf --rotate-pages --deskew --optimize 1 --quiet "$tmp/raw.pdf" "$tmp/final.pdf"; then
+    echo "scan: WARNING: OCR failed, saving without a text layer" >&2
+    cp "$tmp/raw.pdf" "$tmp/final.pdf"
+  fi
+else
+  cp "$tmp/raw.pdf" "$tmp/final.pdf"
+fi
+
+if ! mv "$tmp/final.pdf" "$out"; then
+  keep=1
+  die "could not write $out; scan kept in $tmp"
+fi
+
+note=
+[ "$dropped" = 0 ] || note=", $dropped blank dropped"
+echo "$out (${#pages[@]} pages$note)"
+if [ "$open_after" = 1 ]; then open "$out"; fi
+exit "$problem"
